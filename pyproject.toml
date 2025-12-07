@@ -1,0 +1,19 @@
+[project]
+name = "rapids_phenograph"
+version = "0.0.1"
+description = "A GPU-accelerated implementation of PhenoGraph using NVIDIA RAPIDS"
+authors = [
+    {name = "Zhangxin Zhao",email = "zhangxinzhao1220@gmail.com"},
+    {name = "Wenrui Wu",email = "wuwenruiwwr@outlook.com"},
+]
+license = {text = "MIT"}
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
