@@ -13,7 +13,6 @@ from pathlib import Path
 
 import cudf
 import cugraph
-import cugraph.dask.comms.comms as Comms
 import cupy as cp
 import dask_cudf
 import pandas as pd
@@ -21,60 +20,6 @@ from cuml.dask.neighbors import NearestNeighbors as DaskNN
 from cuml.neighbors import NearestNeighbors as NN
 from dask.distributed import Client
 from dask_cuda import LocalCUDACluster
-
-
-def start_cluster():
-    """
-    Initialize a local multi-GPU Dask cluster with CUDA support.
-
-    Creates a LocalCUDACluster and establishes communication between GPUs
-    using the Dask-CUDA communication framework.
-
-    Returns
-    -------
-    cluster : LocalCUDACluster
-        The initialized CUDA cluster.
-    client : dask.distributed.Client
-        The Dask client connected to the cluster.
-
-    Examples
-    --------
-    >>> cluster, client = start_cluster()
-    >>> # Use cluster for distributed computation
-    >>> kill_cluster(cluster, client)
-    """
-    cluster = LocalCUDACluster()
-    client = Client(cluster)
-    Comms.initialize(p2p=True)
-    return cluster, client
-
-
-def kill_cluster(cluster, client):
-    """
-    Shut down the Dask CUDA cluster and clean up resources.
-
-    Destroys GPU communications, closes the client connection, and
-    terminates the cluster.
-
-    Parameters
-    ----------
-    cluster : LocalCUDACluster
-        The CUDA cluster to shut down.
-    client : dask.distributed.Client
-        The Dask client to close.
-
-    Returns
-    -------
-    None
-
-    Examples
-    --------
-    >>> cluster, client = start_cluster()
-    >>> kill_cluster(cluster, client)
-    """
-    Comms.destroy()
-    client.close()
-    cluster.close()
 
 
 def compute_and_cache_knn_edgelist(
