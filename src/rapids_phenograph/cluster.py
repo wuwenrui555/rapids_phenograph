@@ -190,6 +190,8 @@ def compute_and_cache_jac_edgelist(
 
     Jaccard similarity measures the overlap between the neighborhoods of
     connected nodes, providing edge weights that reflect structural similarity.
+    This creates a weighted graph where edges between nodes with similar
+    neighborhoods have higher weights.
 
     Parameters
     ----------
@@ -217,40 +219,99 @@ def compute_and_cache_jac_edgelist(
     ...     'jaccard_edges.parquet'
     ... )
     """
-    print(f"Computing and caching jaccard edgelist: {jac_edgelist_path}")
+    print("🔄 Computing Jaccard similarity coefficients...")
+    print(f"   Input: {knn_edgelist_path}")
+    print(f"   Output: {jac_edgelist_path}")
+
+    # ==========================================================================
+    # Step 1: Load k-NN graph from cached edge list
+    # ==========================================================================
+
+    print("   Loading k-NN graph...")
     knn_graph = load_knn_graph(knn_edgelist_path, distributed)
+    n_edges = knn_graph.number_of_edges()
+    n_vertices = knn_graph.number_of_vertices()
+    print(f"   ✓ Loaded graph: {n_vertices:,} vertices, {n_edges:,} edges")
+
+    # ==========================================================================
+    # Step 2: Compute Jaccard similarity for all edges
+    # ==========================================================================
+    # This calculates neighborhood overlap for each edge in the k-NN graph
+    # Result: DataFrame with columns [src, dst, jaccard_coeff (similarity score)]
+
+    print("   Computing Jaccard coefficients for all edges...")
     jac_graph = cugraph.jaccard(knn_graph)
+
+    # ==========================================================================
+    # Step 3: Save Jaccard-weighted edge list to cache
+    # ==========================================================================
     jac_graph.to_parquet(jac_edgelist_path)
+    print(f"   ✓ Saved Jaccard edge list: {len(jac_graph):,} edges")
+    print(
+        f"   Jaccard coefficient range: [{jac_graph['jaccard_coeff'].min():.4f}, "
+        f"{jac_graph['jaccard_coeff'].max():.4f}]"
+    )
 
 
 def load_knn_graph(knn_edgelist_path, distributed=False):
     """
     Load a k-NN graph from a cached edge list.
 
+    Creates a cuGraph Graph object from a Parquet file containing k-NN edges.
+    The graph can be loaded in single-GPU or distributed multi-GPU mode.
+
     Parameters
     ----------
     knn_edgelist_path : str
         Path to the k-NN edge list file (Parquet format).
+        Expected columns: ['src', 'dst'] representing directed edges.
     distributed : bool, default=False
         Whether to load as a distributed graph across multiple GPUs.
+        - False: Single GPU graph (cudf backend)
+        - True: Distributed graph (dask_cudf backend)
 
     Returns
     -------
     G : cugraph.Graph
-        The loaded k-NN graph.
-
-    Examples
-    --------
-    >>> G = load_knn_graph('knn_edges.parquet')
-    >>> print(G.number_of_vertices())
+        The loaded k-NN graph as an unweighted, directed graph.
     """
+    # Initialize empty graph object
     G = cugraph.Graph()
+
     if distributed:
-        knn_edgelist = dask_cudf.read_parquet(knn_edgelist_path, split_row_groups=True)
-        G.from_dask_cudf_edgelist(knn_edgelist, source="src", destination="dst")
+        # ====================================================================
+        # Distributed multi-GPU loading
+        # ====================================================================
+
+        # Read Parquet with row group splitting for parallel loading
+        # Each GPU worker loads a subset of row groups
+        knn_edgelist = dask_cudf.read_parquet(
+            knn_edgelist_path,
+            split_row_groups=True,  # Enable parallel loading across GPUs
+        )
+
+        # Create distributed graph from dask_cudf DataFrame
+        G.from_dask_cudf_edgelist(
+            knn_edgelist,
+            source="src",  # Source vertex column
+            destination="dst",  # Destination vertex column
+        )
+
     else:
+        # ====================================================================
+        # Single GPU loading
+        # ====================================================================
+
+        # Read entire Parquet file into GPU memory
         knn_edgelist = cudf.read_parquet(knn_edgelist_path)
-        G.from_cudf_edgelist(knn_edgelist, source="src", destination="dst")
+
+        # Create graph from cudf DataFrame
+        G.from_cudf_edgelist(
+            knn_edgelist,
+            source="src",  # Source vertex column
+            destination="dst",  # Destination vertex column
+        )
+
     return G
 
 
@@ -258,13 +319,14 @@ def load_jac_graph(jac_edgelist_path, distributed=False):
     """
     Load a Jaccard-weighted graph from a cached edge list.
 
-    This function handles different column naming conventions that may appear
-    in Jaccard edge lists from different RAPIDS versions.
+    Creates a cuGraph Graph object from Jaccard similarity results. This function
+    handles different column naming conventions that may appear across RAPIDS versions.
 
     Parameters
     ----------
     jac_edgelist_path : str
         Path to the Jaccard edge list file (Parquet format).
+        Expected columns: [src, dst, jaccard_coeff] or version-specific variants.
     distributed : bool, default=False
         Whether to load as a distributed graph across multiple GPUs.
 
@@ -272,43 +334,90 @@ def load_jac_graph(jac_edgelist_path, distributed=False):
     -------
     G : cugraph.Graph
         The loaded Jaccard-weighted graph with edge attribute 'jaccard_coeff'.
+        Edge weights represent structural similarity between connected nodes.
 
     Notes
     -----
-    RAPIDS 23.12 introduced changes to column naming in Jaccard output.
-    This function automatically detects and handles different formats:
-    - 'first'/'second' columns are renamed to 'src'/'dst'
-    - 'source'/'destination' columns are renamed to 'src'/'dst'
+    Different RAPIDS versions use different column names for Jaccard output:
 
-    Examples
-    --------
-    >>> G = load_jac_graph('jaccard_edges.parquet')
-    >>> print(G.number_of_edges())
+    - RAPIDS 23.12+: 'first', 'second', 'jaccard_coeff'
+    - Older versions: 'source', 'destination', 'jaccard_coeff'
+
+    This function automatically detects and normalizes column names to:
+    'src', 'dst', 'jaccard_coeff'
     """
+    # Initialize empty graph object
     G = cugraph.Graph()
+
+    # ==========================================================================
+    # Step 1: Load Jaccard edge list from cache
+    # ==========================================================================
+
     if distributed:
+        # Distributed loading across multiple GPUs
         jac_edgelist = dask_cudf.read_parquet(jac_edgelist_path, split_row_groups=True)
+
     else:
+        # Single GPU loading
         jac_edgelist = cudf.read_parquet(jac_edgelist_path)
 
-    # Handle different column naming conventions across RAPIDS versions
-    print(f"DEBUG: Jaccard edgelist columns: {jac_edgelist.columns.tolist()}")
+    # ==========================================================================
+    # Step 2: Handle different column naming conventions
+    # ==========================================================================
+    # RAPIDS versions use different names for source/destination columns
+    # We standardize to 'src' and 'dst' for consistency
 
+    print(f"   DEBUG: Jaccard edgelist columns: {jac_edgelist.columns.tolist()}")
+
+    # Check for RAPIDS 23.12+ naming: 'first', 'second'
     if "first" in jac_edgelist.columns and "second" in jac_edgelist.columns:
+        print(
+            "   Detected RAPIDS 23.12+ format: renaming 'first'/'second' to 'src'/'dst'"
+        )
         jac_edgelist = jac_edgelist.rename(columns={"first": "src", "second": "dst"})
+
+    # Check for older RAPIDS naming: 'source', 'destination'
     elif "source" in jac_edgelist.columns and "destination" in jac_edgelist.columns:
+        print(
+            "   Detected older RAPIDS format: renaming 'source'/'destination' to 'src'/'dst'"
+        )
         jac_edgelist = jac_edgelist.rename(
             columns={"source": "src", "destination": "dst"}
         )
 
+    # If already has 'src'/'dst', no renaming needed
+    elif "src" in jac_edgelist.columns and "dst" in jac_edgelist.columns:
+        print("   Columns already in standard format: 'src'/'dst'")
+    else:
+        # Unexpected column names - print warning
+        print(
+            f"   ⚠️  WARNING: Unexpected column names: {jac_edgelist.columns.tolist()}"
+        )
+        print(
+            "   Expected one of: ['first','second'], ['source','destination'], or ['src','dst']"
+        )
+
+    # ==========================================================================
+    # Step 3: Create weighted graph from edge list
+    # ==========================================================================
+
     if distributed:
+        # Distributed graph with edge weights
         G.from_dask_cudf_edgelist(
-            jac_edgelist, source="src", destination="dst", edge_attr="jaccard_coeff"
+            jac_edgelist,
+            source="src",
+            destination="dst",
+            edge_attr="jaccard_coeff",  # Edge weight column
         )
     else:
+        # Single GPU graph with edge weights
         G.from_cudf_edgelist(
-            jac_edgelist, source="src", destination="dst", edge_attr="jaccard_coeff"
+            jac_edgelist,
+            source="src",
+            destination="dst",
+            edge_attr="jaccard_coeff",  # Edge weight column
         )
+
     return G
 
 
@@ -316,48 +425,107 @@ def sort_by_size(clusters, min_size):
     """
     Relabel clusters in descending order of size and filter small clusters.
 
-    This function reassigns cluster labels so that:
-    1. The largest cluster gets label 0
-    2. The second-largest gets label 1, and so on
-    3. Clusters smaller than min_size are assigned label -1 (noise)
+    This function reorganizes cluster assignments to make them more intuitive:
+    the largest cluster becomes cluster 0, the second-largest becomes cluster 1,
+    and so on. Small clusters below the minimum size threshold are marked as
+    noise points with label -1.
+
+    This is useful for:
+    - Making cluster labels meaningful (0 = largest, 1 = second largest, etc.)
+    - Filtering out noise or outlier clusters
+    - Standardizing cluster output across different runs
 
     Parameters
     ----------
     clusters : array-like
         Array of cluster labels (numpy or cupy array).
+        Can contain any integer labels (e.g., [5, 5, 7, 7, 7, 12, 12]).
+        Shape: (n_samples,)
     min_size : int
-        Minimum cluster size. Clusters with fewer members are labeled as -1.
+        Minimum cluster size threshold. Clusters with fewer than or equal to
+        this many members are labeled as -1 (noise).
+        - Higher values: More aggressive filtering, fewer but larger clusters
+        - Lower values: More permissive, keep smaller clusters
 
     Returns
     -------
     relabeled : cupy.ndarray
-        Array of cluster labels re-ordered by cluster size.
+        Array of relabeled cluster assignments with same shape as input.
+        - Labels 0, 1, 2, ...: Valid clusters (sorted by size, descending)
+        - Label -1: Noise points (clusters too small)
 
     Notes
     -----
     Adapted from https://github.com/jacoblevine/PhenoGraph
-
-    Examples
-    --------
-    >>> clusters = cp.array([0, 0, 1, 1, 1, 2, 2, 2, 2, 3])
-    >>> relabeled = sort_by_size(clusters, min_size=3)
-    >>> print(relabeled)
-    # Cluster 2 (size 4) -> 0, Cluster 1 (size 3) -> 1,
-    # Cluster 0 (size 2) -> -1, Cluster 3 (size 1) -> -1
     """
+    print(f"🔧 Re-labeling clusters by size (min_size={min_size})...")
+
+    # ==========================================================================
+    # Step 1: Analyze current cluster distribution
+    # ==========================================================================
+
+    # Get unique cluster IDs and their counts
+    unique_clusters, counts = cp.unique(clusters, return_counts=True)
+
+    n_original_clusters = len(unique_clusters)
+    total_points = len(clusters)
+
+    print(f"   Original clusters: {n_original_clusters}")
+    print(f"   Total points: {total_points:,}")
+
+    # ==========================================================================
+    # Step 2: Sort clusters by size (descending order)
+    # ==========================================================================
+
+    # argsort gives indices that would sort the counts
+    # [::-1] reverses to get descending order (largest first)
+    sorted_indices = cp.argsort(counts)[::-1]
+
+    # Show top clusters before relabeling
+    print(f"   Top 5 cluster sizes: {counts[sorted_indices[:5]].tolist()}")
+
+    # ==========================================================================
+    # Step 3: Create new label assignments
+    # ==========================================================================
+
+    # Initialize all points as unassigned (0)
     relabeled = cp.zeros(clusters.shape, dtype=int)
-    _, counts = cp.unique(clusters, return_counts=True)
 
-    # Sort clusters by size in descending order
-    o = cp.argsort(counts)[::-1]
+    # Track how many clusters we keep vs filter
+    kept_clusters = 0
+    filtered_points = 0
 
-    # Relabel clusters based on size
-    for i, c in enumerate(o):
-        if counts[c] > min_size:
-            relabeled[clusters == c] = i
+    # Iterate through clusters in order of size (largest to smallest)
+    for new_label, cluster_idx in enumerate(sorted_indices):
+        # Get the original cluster ID and its size
+        original_cluster_id = unique_clusters[cluster_idx]
+        cluster_size = counts[cluster_idx]
+
+        # Find all points belonging to this cluster
+        mask = clusters == original_cluster_id
+
+        # ====================================================================
+        # Decision: Keep or filter this cluster?
+        # ====================================================================
+        if cluster_size > min_size:
+            # Cluster is large enough → assign new label (0, 1, 2, ...)
+            relabeled[mask] = new_label
+            kept_clusters += 1
         else:
-            # Mark small clusters as noise
-            relabeled[clusters == c] = -1
+            # Cluster is too small → mark as noise (-1)
+            relabeled[mask] = -1
+            filtered_points += int(cluster_size)
+
+    # ========================================================================
+    # Step 4: Report results
+    # ========================================================================
+
+    n_noise = int((relabeled == -1).sum())
+    n_final_clusters = kept_clusters
+
+    print(f"   ✓ Final clusters: {n_final_clusters}")
+    print(f"   ✓ Noise points: {n_noise:,} ({100 * n_noise / total_points:.1f}%)")
+    print(f"   ✓ Filtered out: {n_original_clusters - n_final_clusters} small clusters")
 
     return relabeled
 
