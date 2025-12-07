@@ -507,7 +507,7 @@ def sort_by_size(clusters, min_size):
         # ====================================================================
         # Decision: Keep or filter this cluster?
         # ====================================================================
-        if cluster_size > min_size:
+        if cluster_size >= min_size:
             # Cluster is large enough → assign new label (0, 1, 2, ...)
             relabeled[mask] = new_label
             kept_clusters += 1
