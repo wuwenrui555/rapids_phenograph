@@ -9,7 +9,15 @@ authors = [
 license = {text = "MIT"}
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "ipykernel>=7.1.0",
+    "leidenalg>=0.11.0",
+    "python-igraph>=1.0.0",
+    "rapids-singlecell>=0.13.1",
+    "scanpy>=1.11.5",
+    "scikit-learn>=1.7.2",
+    "scipy>=1.15.3",
+]
 
 [build-system]
 requires = ["setuptools>=61.0"]
